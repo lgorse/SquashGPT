@@ -344,6 +344,12 @@ def day_reservation(date, name, driver):
     except Exception as e:
         print(f"Error:{e}")
         perf_logger.log_perf_end(f"day_reservation:{date}", start_time)
+        # Callers index/unpack the result, so returning None here crashed them with
+        # "'NoneType' object is not subscriptable" and hid why (usually: not logged in).
+        raise RuntimeError(
+            f"calendar grid did not load for {date} ({type(e).__name__}: {str(e).strip() or 'no message'}); "
+            f"url={driver.current_url}"
+        ) from e
 
 
 def delete_booking(data):
