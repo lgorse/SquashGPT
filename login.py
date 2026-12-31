@@ -86,6 +86,17 @@ def _login_state(driver):
     return None
 
 
+def _versions(sb):
+    """Library/browser versions actually running (the Docker pip layer can be stale)."""
+    try:
+        import seleniumbase
+        sbv = seleniumbase.__version__
+    except Exception:
+        sbv = "?"
+    chrome = _safe(lambda: sb.driver.capabilities.get("browserVersion", "?"), "chrome?")
+    return f"seleniumbase={sbv} chrome={chrome}"
+
+
 def _install_hook(sb):
     try:
         sb.driver.execute_script(_HOOK_JS)
@@ -182,6 +193,8 @@ def login_to_clublocker(sb):
     # Shapes only, never values (see redaction note above).
     env_shape = (f"username_set={bool(username)} username_len={len(username or '')} "
                  f"username_has_at={'@' in (username or '')} password_set={bool(password)} password_len={len(password or '')}")
+
+    env_shape += " " + _versions(sb)
 
     step = "start"
     reports = []
