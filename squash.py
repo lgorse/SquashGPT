@@ -5,6 +5,7 @@ import argparse
 import getpass
 import json
 import os
+import sys
 import time
 from collections import namedtuple
 from datetime import datetime, timedelta, date
@@ -79,7 +80,10 @@ def setup_driver(mode=None):
         xvfb=use_xvfb,  # Virtual display (Linux) or visible (Mac)
         headless=use_headless,  # True headless for local dev only
         test=True,  # Keep session open for persistent driver
-        chromium_arg=",".join(chromium_args)
+        chromium_arg=",".join(chromium_args),
+        # The Linux container has no GPU, so Chrome exposes no WebGL at all, which Cloudflare
+        # Turnstile treats as a bot signal. Use Chrome's software renderer there (Mac keeps its GPU).
+        swiftshader=sys.platform.startswith("linux"),
     )
 
     # Enter context to get actual SB instance
