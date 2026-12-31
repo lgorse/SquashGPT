@@ -17,15 +17,27 @@ def _diagnostics(sb):
     try:
         d = sb.driver
         try:
-            body = d.find_element(By.TAG_NAME, "body").text
+            body = " ".join(d.find_element(By.TAG_NAME, "body").text.split())
         except Exception:
             body = ""
-        body = " ".join(body.split())[:300]
+        iframes = []
+        for f in d.find_elements(By.CSS_SELECTOR, "iframe"):
+            try:
+                iframes.append(f"{(f.get_attribute('src') or '')[:80]}|{f.get_attribute('title')}|{f.size.get('width')}x{f.size.get('height')}")
+            except Exception:
+                iframes.append("stale")
+        errors = []
+        for e in d.find_elements(By.CSS_SELECTOR, "mat-error, .error, .alert, [role='alert'], .invalid-feedback, .snack-bar-container, .mat-mdc-snack-bar-label"):
+            try:
+                if e.text.strip():
+                    errors.append(e.text.strip()[:120])
+            except Exception:
+                pass
+        cf = d.execute_script("return !!(document.querySelector('[name=cf-turnstile-response], .cf-turnstile, #challenge-form'))")
         return (
-            f"url={d.current_url} | title={d.title!r} | "
-            f"iframes={len(d.find_elements(By.CSS_SELECTOR, 'iframe'))} | "
+            f"url={d.current_url} | title={d.title!r} | iframes={iframes} | cf_widget={cf} | "
             f"username_input={len(d.find_elements(By.XPATH, '//input[@name=\'username\']'))} | "
-            f"body={body!r}"
+            f"errors={errors} | body_start={body[:150]!r} | body_end={body[-250:]!r}"
         )
     except Exception as diag_error:
         return f"diagnostics unavailable ({type(diag_error).__name__}: {diag_error})"
@@ -39,6 +51,7 @@ def login_to_clublocker(sb):
     password = os.getenv("password")
 
     step = "start"
+    trace = []
     try:
         # Navigate using UC mode with reconnect for stealth
         print("Navigating to clublocker.com with UC reconnect...")
@@ -46,7 +59,8 @@ def login_to_clublocker(sb):
         sb.uc_open_with_reconnect("https://clublocker.com/", reconnect_time=4)
         perf_logger.log_perf_end("login:navigate_to_site", nav_start)
         step = "wait_for_username_field"
-        print(f"[login-diag] after navigate: {_diagnostics(sb)}")
+        d1 = _diagnostics(sb); trace.append(f"[after navigate] {d1}")
+        print(f"[login-diag] after navigate: {d1}")
 
         # Find and fill login fields
         print("Finding login fields...")
@@ -75,7 +89,8 @@ def login_to_clublocker(sb):
         time.sleep(3)
 
         step = "cloudflare_check"
-        print(f"[login-diag] after login click: {_diagnostics(sb)}")
+        d2 = _diagnostics(sb); trace.append(f"[after login click +3s] {d2}")
+        print(f"[login-diag] after login click: {d2}")
         captcha_frames = sb.driver.find_elements(By.CSS_SELECTOR, "iframe")
         if captcha_frames:
             print(f"Cloudflare challenge detected ({len(captcha_frames)} iframes), attempting bypass...")
@@ -83,14 +98,17 @@ def login_to_clublocker(sb):
                 sb.uc_gui_click_cf()
                 time.sleep(3)
                 print("Challenge bypass attempted")
+                trace.append("[cf bypass] uc_gui_click_cf returned without error")
             except Exception as e:
                 print(f"Challenge bypass error: {type(e).__name__}")
+                trace.append(f"[cf bypass] raised {type(e).__name__}: {str(e)[:150]}")
         else:
             print("No Cloudflare challenge detected")
 
         # Wait for URL to change (successful login redirects away from login page)
         step = "wait_for_redirect"
-        print(f"[login-diag] after cloudflare handling: {_diagnostics(sb)}")
+        d3 = _diagnostics(sb); trace.append(f"[after cf handling] {d3}")
+        print(f"[login-diag] after cloudflare handling: {d3}")
         print("Waiting for redirect...")
         WebDriverWait(sb.driver, 20).until(EC.url_changes(current_url))
         perf_logger.log_perf_end("login:submit_and_wait", login_click_start)
@@ -105,5 +123,6 @@ def login_to_clublocker(sb):
         perf_logger.log_perf_end("login_to_clublocker", start_time)
         # Selenium timeouts have an empty message; surface the step and page state instead.
         raise RuntimeError(
-            f"Login failed at step '{step}' ({type(e).__name__}): {str(e).strip() or 'no message'} || {diag}"
+            f"Login failed at step '{step}' ({type(e).__name__}): {str(e).strip() or 'no message'} || "
+            f"at failure: {diag} || trace: {' >> '.join(trace)}"
         ) from e
