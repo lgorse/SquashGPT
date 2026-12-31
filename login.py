@@ -43,17 +43,16 @@ def _diagnostics(sb):
         return f"diagnostics unavailable ({type(diag_error).__name__}: {diag_error})"
 
 
-_HOOK_JS = """
+_HOOK_JS = r"""
 window.__msgs = [];
 window.addEventListener('message', function(e) {
   try {
     var o = e.origin, d = e.data, t = (typeof d === 'string') ? d : JSON.stringify(d);
     if (o.indexOf('challenges.cloudflare.com') >= 0) {
-      var m = t.match(/"event":"([^"]+)"/); window.__msgs.push('cf:' + (m ? m[1] : t.slice(0, 80)));
-    } else if (t.indexOf('xhr-event') >= 0 && t.indexOf('"progress"') < 0) {
-      window.__msgs.push('xhr:' + t.slice(0, 260));
-    } else if (t.indexOf('ready') < 0 && t.indexOf('XD') < 0 && t.indexOf('progress') < 0 && o.indexOf('ussquash') >= 0) {
-      window.__msgs.push('usq:' + t.slice(0, 200));
+      var m = t.match(/"event":"([^"]+)"/); if (m && m[1] !== 'food') window.__msgs.push('cf:' + m[1]);
+    } else if (t.indexOf('["response"') === 0) {
+      var st = t.match(/"status":(\d+)/), da = t.match(/"data":(.{0,160})/);
+      window.__msgs.push('resp:' + (st ? st[1] : '?') + ' ' + (da ? da[1] : ''));
     }
   } catch (err) {}
 });
