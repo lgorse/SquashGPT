@@ -230,7 +230,9 @@ def login_to_clublocker(sb):
         if captcha_frames:
             print(f"Cloudflare challenge detected ({len(captcha_frames)} iframes), attempting bypass...")
             try:
-                sb.uc_gui_click_cf()
+                # Keyboard-driven (Tab to the checkbox, then Space) instead of mouse-coordinate clicks,
+                # which miss under Xvfb. No-op when no Turnstile page is detected.
+                sb.uc_gui_handle_captcha()
                 time.sleep(3)
                 print("Challenge bypass attempted")
             except Exception as e:
