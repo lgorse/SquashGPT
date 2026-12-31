@@ -311,7 +311,9 @@ def my_reservations():
         return bookings_dict
     except Exception as e:
         perf_logger.log_perf_end("my_reservations", start_time)
-        return jsonify({"status": "error", "message": str(e)}), 500 
+        # Propagate so callers (/reservations route, gpt tool executor) report the real error;
+        # returning a (Response, 500) tuple here made their json.dumps() fail and hid the cause.
+        raise
 
 
 def day_reservation(date, name, driver):
