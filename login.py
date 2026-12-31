@@ -43,6 +43,48 @@ def _diagnostics(sb):
         return f"diagnostics unavailable ({type(diag_error).__name__}: {diag_error})"
 
 
+_HOOK_JS = """
+window.__msgs = [];
+window.addEventListener('message', function(e) {
+  try {
+    var o = e.origin, d = e.data, t = (typeof d === 'string') ? d : JSON.stringify(d);
+    if (o.indexOf('challenges.cloudflare.com') >= 0) {
+      var m = t.match(/"event":"([^"]+)"/); window.__msgs.push('cf:' + (m ? m[1] : t.slice(0, 80)));
+    } else if (t.indexOf('xhr-event') >= 0 && t.indexOf('"progress"') < 0) {
+      window.__msgs.push('xhr:' + t.slice(0, 260));
+    } else if (t.indexOf('ready') < 0 && t.indexOf('XD') < 0 && t.indexOf('progress') < 0 && o.indexOf('ussquash') >= 0) {
+      window.__msgs.push('usq:' + t.slice(0, 200));
+    }
+  } catch (err) {}
+});
+"""
+
+
+def _install_hook(sb):
+    try:
+        sb.driver.execute_script(_HOOK_JS)
+    except Exception:
+        pass
+
+
+def _messages(sb):
+    try:
+        msgs = sb.driver.execute_script("return window.__msgs || []")
+        return msgs[-15:]
+    except Exception:
+        return ["messages unavailable"]
+
+
+def _turnstile_token_len(sb):
+    """Length of the Turnstile token if present (diagnostic only; login works locally without one)."""
+    try:
+        return sb.driver.execute_script(
+            "var i=document.querySelector('[name=cf-turnstile-response]');return i?i.value.length:-1"
+        )
+    except Exception:
+        return -2
+
+
 def login_to_clublocker(sb):
     start_time = perf_logger.log_perf_start("login_to_clublocker")
     timeout = 10
@@ -59,6 +101,7 @@ def login_to_clublocker(sb):
         sb.uc_open_with_reconnect("https://clublocker.com/", reconnect_time=4)
         perf_logger.log_perf_end("login:navigate_to_site", nav_start)
         step = "wait_for_username_field"
+        _install_hook(sb)
         d1 = _diagnostics(sb); trace.append(f"[after navigate] {d1}")
         print(f"[login-diag] after navigate: {d1}")
 
@@ -77,6 +120,8 @@ def login_to_clublocker(sb):
         password_field.send_keys(password)
 
         # Click login button
+        token_len = _turnstile_token_len(sb)
+        trace.append(f"[before click] turnstile_token_len={token_len} msgs={_messages(sb)}")
         step = "click_login"
         print("Clicking login button...")
         login_click_start = perf_logger.log_perf_start("login:submit_and_wait")
@@ -89,7 +134,7 @@ def login_to_clublocker(sb):
         time.sleep(3)
 
         step = "cloudflare_check"
-        d2 = _diagnostics(sb); trace.append(f"[after login click +3s] {d2}")
+        d2 = _diagnostics(sb); trace.append(f"[after login click +3s] {d2} | msgs={_messages(sb)}")
         print(f"[login-diag] after login click: {d2}")
         captcha_frames = sb.driver.find_elements(By.CSS_SELECTOR, "iframe")
         if captcha_frames:
@@ -117,7 +162,7 @@ def login_to_clublocker(sb):
         perf_logger.log_perf_end("login_to_clublocker", start_time)
 
     except Exception as e:
-        diag = _diagnostics(sb)
+        diag = _diagnostics(sb) + f" | msgs={_messages(sb)}"
         print(f"Login failed at step '{step}': {type(e).__name__}: {str(e)}")
         print(f"[login-diag] at failure: {diag}")
         perf_logger.log_perf_end("login_to_clublocker", start_time)
