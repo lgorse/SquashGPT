@@ -86,6 +86,24 @@ def _login_state(driver):
     return None
 
 
+_FINGERPRINT_JS = r"""
+var gl = null, renderer = '?';
+try {
+  var c = document.createElement('canvas'); gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+  var ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+  renderer = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : (gl ? 'no-debug-ext' : 'no-webgl');
+} catch (e) { renderer = 'err'; }
+return {
+  ua: navigator.userAgent, webdriver: navigator.webdriver, platform: navigator.platform,
+  languages: navigator.languages, cores: navigator.hardwareConcurrency, memory: navigator.deviceMemory,
+  plugins: navigator.plugins.length, has_chrome_obj: !!window.chrome,
+  tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  inner: [innerWidth, innerHeight], screen: [screen.width, screen.height], dpr: devicePixelRatio,
+  webgl: renderer
+};
+"""
+
+
 def _versions(sb):
     """Library/browser versions actually running (the Docker pip layer can be stale)."""
     try:
@@ -94,7 +112,8 @@ def _versions(sb):
     except Exception:
         sbv = "?"
     chrome = _safe(lambda: sb.driver.capabilities.get("browserVersion", "?"), "chrome?")
-    return f"seleniumbase={sbv} chrome={chrome}"
+    return (f"seleniumbase={sbv} chrome={chrome} force_headless={os.getenv('FORCE_HEADLESS')!r} "
+            f"display={os.getenv('DISPLAY')!r}")
 
 
 def _install_hook(sb):
@@ -167,6 +186,7 @@ def _login_report(sb, label, env_shape="", page=False):
         if e.text.strip()][:5], "errs?")
     r["env"] = env_shape
     if page:
+        r["fingerprint"] = _safe(lambda: d.execute_script(_FINGERPRINT_JS), "fp?")
         # Title/body of a logged-in page contain the user's name, phone and stats: only capture
         # them while we are on the public /login page.
         on_login = urlparse(d.current_url).path.startswith("/login") if r["url"] != "url?" else False
