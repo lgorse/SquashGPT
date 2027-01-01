@@ -5,6 +5,8 @@ import argparse
 import atexit
 import socket
 import subprocess
+import urllib.error
+import urllib.request
 from urllib.parse import urlparse, unquote
 import getpass
 import json
@@ -50,6 +52,21 @@ def cleanup_session(exception=None):
 _proxy_relay = None
 
 
+def _check_proxy_relay(proc, port):
+    """One request through the relay, so a failure report says whether the proxy path works."""
+    if proc.poll() is not None:
+        return f"relay=dead:{proc.returncode}"
+    try:
+        h = urllib.request.ProxyHandler({"https": f"http://127.0.0.1:{port}"})
+        t = time.time()
+        r = urllib.request.build_opener(h).open("https://clublocker.com/", timeout=20)
+        return f"relay=ok:{r.status}:{time.time() - t:.1f}s"
+    except urllib.error.HTTPError as e:
+        return f"relay=http:{e.code}"
+    except Exception as e:
+        return f"relay=err:{repr(getattr(e, 'reason', e))[:90].replace(' ', '_')}"
+
+
 def start_proxy_relay():
     """Return a local 'host:port' for Chrome to use, or None when PROXY_URL is unset.
 
@@ -72,6 +89,7 @@ def start_proxy_relay():
         atexit.register(proc.terminate)
         time.sleep(1.5)  # let it start listening
         _proxy_relay = (proc, port)
+        os.environ["PROXY_RELAY_STATUS"] = _check_proxy_relay(proc, port)
     return f"127.0.0.1:{_proxy_relay[1]}"
 
 
