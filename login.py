@@ -222,56 +222,44 @@ def login_to_clublocker(sb):
         if not username or not password:
             raise RuntimeError(f"missing credentials in environment ({env_shape})")
 
-        # Navigate using UC mode with reconnect for stealth
-        print("Navigating to clublocker.com with UC reconnect...")
+        # Log in over SeleniumBase's CDP mode: Chrome is driven without chromedriver attached, which
+        # hides the automation far better than WebDriver. It is the same browser, so the session
+        # it logs in carries over when we reconnect WebDriver below.
+        print("Navigating to clublocker.com in CDP mode...")
         nav_start = perf_logger.log_perf_start("login:navigate_to_site")
         step = "navigate"
-        sb.uc_open_with_reconnect("https://clublocker.com/", reconnect_time=4)
+        sb.activate_cdp_mode("https://clublocker.com/")
+        cdp = sb.cdp
         perf_logger.log_perf_end("login:navigate_to_site", nav_start)
-        _install_hook(sb)
+        _safe(lambda: cdp.evaluate("(function(){" + _HOOK_JS + "})()"), None)
 
-        # Find and fill login fields
         step = "wait_for_username_field"
         print("Finding login fields...")
-        username_field = WebDriverWait(sb.driver, timeout).until(
-            EC.presence_of_element_located((By.XPATH, "//input[@name='username']"))
-        )
-        password_field = sb.driver.find_element(By.XPATH, "//input[@name='password']")
+        cdp.wait_for_element_visible("input[name='username']", timeout=timeout)
 
         step = "enter_credentials"
         print("Entering credentials...")
-        username_field.clear()
-        username_field.send_keys(username)
-        password_field.clear()
-        password_field.send_keys(password)
+        cdp.type("input[name='username']", username)
+        cdp.type("input[name='password']", password)
 
-        # Click login button
+        # The submit button stays disabled until Turnstile issues a token, so solve it first.
+        step = "solve_turnstile"
+        print("Solving Turnstile...")
+        cdp.solve_captcha()
+        time.sleep(3)
+
         step = "click_login"
         print("Clicking login button...")
         login_click_start = perf_logger.log_perf_start("login:submit_and_wait")
-        login_button = sb.driver.find_element(By.XPATH, "//button[@type='submit']")
-        login_button.click()
+        if urlparse(cdp.get_current_url()).path.startswith("/login"):  # the site may already have submitted
+            cdp.click("button[type='submit']")
 
-        # Cloudflare challenge appears AFTER login click
-        print("Checking for Cloudflare challenge after login...")
+        # Hand the browser back to WebDriver for the rest of the app.
+        step = "reconnect_webdriver"
+        sb.driver.connect()
         time.sleep(3)
-
-        step = "cloudflare_check"
         reports.append(_login_report(sb, "3s_after_click", env_shape))
         print(f"[login-diag] {_fmt(reports[-1])}")
-        captcha_frames = sb.driver.find_elements(By.CSS_SELECTOR, "iframe")
-        if captcha_frames:
-            print(f"Cloudflare challenge detected ({len(captcha_frames)} iframes), attempting bypass...")
-            try:
-                # Keyboard-driven (Tab to the checkbox, then Space) instead of mouse-coordinate clicks,
-                # which miss under Xvfb. No-op when no Turnstile page is detected.
-                sb.uc_gui_handle_captcha()
-                time.sleep(3)
-                print("Challenge bypass attempted")
-            except Exception as e:
-                print(f"Challenge bypass error: {type(e).__name__}")
-        else:
-            print("No Cloudflare challenge detected")
 
         # Wait for URL to change (successful login redirects away from login page)
         step = "wait_for_redirect"
@@ -285,6 +273,11 @@ def login_to_clublocker(sb):
         perf_logger.log_perf_end("login_to_clublocker", start_time)
 
     except Exception as e:
+        try:  # failed while in CDP mode: reconnect WebDriver so the report can read the page
+            if not sb.is_connected():
+                sb.driver.connect()
+        except Exception:
+            pass
         failure = _login_report(sb, "failure", env_shape, page=True)
         print(f"Login failed at step '{step}': {type(e).__name__}: {str(e)}")
         print(f"[login-diag] {_fmt(failure)}")
