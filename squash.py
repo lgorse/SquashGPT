@@ -2,6 +2,13 @@
 import fix_tkinter
 
 import argparse
+import atexit
+import socket
+import subprocess
+import tempfile
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse, unquote
 import getpass
 import json
 import os
@@ -33,6 +40,14 @@ app = Flask(__name__)
 # Initialize session manager on app startup
 session_mgr = SessionManager.get_instance()
 
+@app.after_request
+def add_egress_header(response):
+    """Proxy proof for successful calls too: relay self-check plus what Cloudflare saw (no addresses)."""
+    if os.getenv("PROXY_URL"):
+        response.headers["X-Egress-Check"] = f"{os.getenv('PROXY_RELAY_STATUS', '')} {os.getenv('EGRESS_CHECK', '')}".strip()
+    return response
+
+
 @app.teardown_appcontext
 def cleanup_session(exception=None):
     """Cleanup session on Flask app context teardown"""
@@ -41,6 +56,59 @@ def cleanup_session(exception=None):
     # Session manager has its own atexit cleanup, but we can also clean up here
     # if we want to be more explicit about Flask lifecycle
 
+
+
+_proxy_relay = None
+# pproxy's own entry point assumes a default event loop, which newer Python versions no longer create.
+_RELAY_LAUNCHER = ("import asyncio, sys; asyncio.set_event_loop(asyncio.new_event_loop()); "
+                   "from pproxy import server; sys.argv = ['pproxy'] + sys.argv[1:]; server.main()")
+
+
+def _check_proxy_relay(proc, port):
+    """One request through the relay, so a failure report says whether the proxy path works."""
+    if proc.poll() is not None:
+        return f"relay=dead:{proc.returncode}"
+    try:
+        h = urllib.request.ProxyHandler({"https": f"http://127.0.0.1:{port}"})
+        t = time.time()
+        r = urllib.request.build_opener(h).open("https://clublocker.com/", timeout=20)
+        return f"relay=ok:{r.status}:{time.time() - t:.1f}s"
+    except urllib.error.HTTPError as e:
+        return f"relay=http:{e.code}"
+    except Exception as e:
+        return f"relay=err:{repr(getattr(e, 'reason', e))[:90].replace(' ', '_')}"
+
+
+def start_proxy_relay():
+    """Return a local 'host:port' for Chrome to use, or None when PROXY_URL is unset.
+
+    Recent Chrome ignores the extension SeleniumBase uses for proxy logins and shows a login
+    prompt instead. So Chrome talks to this local relay with no login, and the relay (pproxy)
+    forwards to the real proxy with the credentials. PROXY_URL is user:pass@host:port.
+    """
+    global _proxy_relay
+    raw = os.getenv("PROXY_URL")
+    if not raw:
+        return None
+    if _proxy_relay is None or _proxy_relay[0].poll() is not None:
+        u = urlparse(raw if "//" in raw else "//" + raw)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        remote = f"http://{u.hostname}:{u.port}#{unquote(u.username or '')}:{unquote(u.password or '')}"
+        errlog = tempfile.TemporaryFile()
+        proc = subprocess.Popen([sys.executable, "-c", _RELAY_LAUNCHER, "-l", f"http://127.0.0.1:{port}", "-r", remote],
+                                stdout=subprocess.DEVNULL, stderr=errlog)
+        atexit.register(proc.terminate)
+        time.sleep(1.5)  # let it start listening
+        _proxy_relay = (proc, port)
+        status = _check_proxy_relay(proc, port)
+        if proc.poll() is not None:  # died: say why (last stderr line, credentials removed)
+            errlog.seek(0)
+            tail = errlog.read().decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+            status += ":" + tail[0].replace(raw, "<proxy>").replace(u.password or "\0", "<pw>")[:150].replace(" ", "_")
+        os.environ["PROXY_RELAY_STATUS"] = status
+    return f"127.0.0.1:{_proxy_relay[1]}"
 
 
 def setup_driver(mode=None):
@@ -84,6 +152,8 @@ def setup_driver(mode=None):
         # The Linux container has no GPU, so Chrome exposes no WebGL at all, which Cloudflare
         # Turnstile treats as a bot signal. Use Chrome's software renderer there (Mac keeps its GPU).
         swiftshader=sys.platform.startswith("linux"),
+        # Optional proxy via a local relay (see start_proxy_relay). Off when PROXY_URL is empty.
+        proxy=start_proxy_relay(),
     )
 
     # Enter context to get actual SB instance

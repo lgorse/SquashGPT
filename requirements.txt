@@ -10,3 +10,4 @@ webdriver-manager==4.0.1
 requests>=2.32.3
 openai>=2.7.0
 idna>=3.11
+pproxy==2.7.9

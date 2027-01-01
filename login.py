@@ -112,7 +112,7 @@ def _versions(sb):
     except Exception:
         sbv = "?"
     chrome = _safe(lambda: sb.driver.capabilities.get("browserVersion", "?"), "chrome?")
-    return (f"seleniumbase={sbv} chrome={chrome} force_headless={os.getenv('FORCE_HEADLESS')!r} "
+    return (f"seleniumbase={sbv} chrome={chrome} force_headless={os.getenv('FORCE_HEADLESS')!r} proxy={'SET' if os.getenv('PROXY_URL') else 'none'} {os.getenv('PROXY_RELAY_STATUS', '')} "
             f"display={os.getenv('DISPLAY')!r}")
 
 
@@ -204,6 +204,34 @@ def _fmt(report):
     return json.dumps(report, default=str, separators=(",", ":"))
 
 
+_WEBRTC_JS = """const done = arguments[arguments.length-1];
+const pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.cloudflare.com:3478'}]});
+let n = 0; pc.onicecandidate = e => { if (e.candidate) n++; else done(n); };
+pc.createDataChannel('x'); pc.createOffer().then(o => pc.setLocalDescription(o)); setTimeout(() => done(n), 8000);"""
+
+
+def _egress_check(sb):
+    """With PROXY_URL set, ask from inside Chrome which IP Cloudflare sees.
+
+    Runs after the login attempt so it cannot influence it. Reports PROXY/OTHER and a country
+    code, never an address (failure reports are public).
+    """
+    raw = os.getenv("PROXY_URL")
+    if not raw:
+        return "egress=PROXY_URL_not_set"
+    try:
+        d = sb.driver
+        d.get("https://challenges.cloudflare.com/cdn-cgi/trace")
+        trace = dict(l.split("=", 1) for l in d.find_element(By.TAG_NAME, "body").text.splitlines() if "=" in l)
+        exit_ = "PROXY" if trace.get("ip") == urlparse(raw if "//" in raw else "//" + raw).hostname else "OTHER"
+        d.set_script_timeout(15)
+        result = f"egress={exit_} loc={trace.get('loc')} webrtc_candidates={d.execute_async_script(_WEBRTC_JS)}"
+    except Exception as e:
+        result = f"egress=check_failed:{type(e).__name__}"
+    os.environ["EGRESS_CHECK"] = result
+    return result
+
+
 def login_to_clublocker(sb):
     start_time = perf_logger.log_perf_start("login_to_clublocker")
     timeout = 10
@@ -254,10 +282,11 @@ def login_to_clublocker(sb):
 
         # Cloudflare challenge appears AFTER login click
         print("Checking for Cloudflare challenge after login...")
-        time.sleep(3)
+        # 25s: on a slower path the widget is not clickable yet at 3s.
+        time.sleep(25)
 
         step = "cloudflare_check"
-        reports.append(_login_report(sb, "3s_after_click", env_shape))
+        reports.append(_login_report(sb, "25s_after_click", env_shape))
         print(f"[login-diag] {_fmt(reports[-1])}")
         captcha_frames = sb.driver.find_elements(By.CSS_SELECTOR, "iframe")
         if captcha_frames:
@@ -282,15 +311,19 @@ def login_to_clublocker(sb):
         perf_logger.log_perf_end("login:submit_and_wait", login_click_start)
 
         print(f"Login successful. Current URL: {sb.driver.current_url}")
+        if os.getenv("PROXY_URL"):
+            print(f"[login-diag] {_egress_check(sb)}")
         perf_logger.log_perf_end("login_to_clublocker", start_time)
 
     except Exception as e:
         failure = _login_report(sb, "failure", env_shape, page=True)
         print(f"Login failed at step '{step}': {type(e).__name__}: {str(e)}")
         print(f"[login-diag] {_fmt(failure)}")
+        egress = _egress_check(sb)
+        print(f"[login-diag] {egress}")
         perf_logger.log_perf_end("login_to_clublocker", start_time)
         # Selenium timeouts have an empty message; surface the step and redacted page state instead.
         raise RuntimeError(
             f"Login failed at step '{step}' ({type(e).__name__}): {str(e).strip() or 'no message'} "
-            f"|| REPORT {_fmt([*reports, failure])}"
+            f"|| {egress} || REPORT {_fmt([*reports, failure])}"
         ) from e
