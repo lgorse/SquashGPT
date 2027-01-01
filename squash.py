@@ -5,6 +5,7 @@ import argparse
 import atexit
 import socket
 import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse, unquote
@@ -84,12 +85,18 @@ def start_proxy_relay():
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
         remote = f"http://{u.hostname}:{u.port}#{unquote(u.username or '')}:{unquote(u.password or '')}"
+        errlog = tempfile.TemporaryFile()
         proc = subprocess.Popen([sys.executable, "-m", "pproxy", "-l", f"http://127.0.0.1:{port}", "-r", remote],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                stdout=subprocess.DEVNULL, stderr=errlog)
         atexit.register(proc.terminate)
         time.sleep(1.5)  # let it start listening
         _proxy_relay = (proc, port)
-        os.environ["PROXY_RELAY_STATUS"] = _check_proxy_relay(proc, port)
+        status = _check_proxy_relay(proc, port)
+        if proc.poll() is not None:  # died: say why (last stderr line, credentials removed)
+            errlog.seek(0)
+            tail = errlog.read().decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+            status += ":" + tail[0].replace(raw, "<proxy>").replace(u.password or "\0", "<pw>")[:150].replace(" ", "_")
+        os.environ["PROXY_RELAY_STATUS"] = status
     return f"127.0.0.1:{_proxy_relay[1]}"
 
 
