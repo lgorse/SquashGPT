@@ -112,7 +112,7 @@ def _versions(sb):
     except Exception:
         sbv = "?"
     chrome = _safe(lambda: sb.driver.capabilities.get("browserVersion", "?"), "chrome?")
-    return (f"seleniumbase={sbv} chrome={chrome} force_headless={os.getenv('FORCE_HEADLESS')!r} proxy={'SET' if os.getenv('PROXY_URL') else 'none'} {os.getenv('PROXY_RELAY_STATUS', '')} "
+    return (f"seleniumbase={sbv} chrome={chrome} force_headless={os.getenv('FORCE_HEADLESS')!r} "
             f"display={os.getenv('DISPLAY')!r}")
 
 
