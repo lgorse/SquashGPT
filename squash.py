@@ -51,6 +51,9 @@ def cleanup_session(exception=None):
 
 
 _proxy_relay = None
+# pproxy's own entry point assumes a default event loop, which newer Python versions no longer create.
+_RELAY_LAUNCHER = ("import asyncio, sys; asyncio.set_event_loop(asyncio.new_event_loop()); "
+                   "from pproxy import server; sys.argv = ['pproxy'] + sys.argv[1:]; server.main()")
 
 
 def _check_proxy_relay(proc, port):
@@ -86,7 +89,7 @@ def start_proxy_relay():
             port = s.getsockname()[1]
         remote = f"http://{u.hostname}:{u.port}#{unquote(u.username or '')}:{unquote(u.password or '')}"
         errlog = tempfile.TemporaryFile()
-        proc = subprocess.Popen([sys.executable, "-m", "pproxy", "-l", f"http://127.0.0.1:{port}", "-r", remote],
+        proc = subprocess.Popen([sys.executable, "-c", _RELAY_LAUNCHER, "-l", f"http://127.0.0.1:{port}", "-r", remote],
                                 stdout=subprocess.DEVNULL, stderr=errlog)
         atexit.register(proc.terminate)
         time.sleep(1.5)  # let it start listening
