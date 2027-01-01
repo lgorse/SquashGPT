@@ -84,6 +84,8 @@ def setup_driver(mode=None):
         # The Linux container has no GPU, so Chrome exposes no WebGL at all, which Cloudflare
         # Turnstile treats as a bot signal. Use Chrome's software renderer there (Mac keeps its GPU).
         swiftshader=sys.platform.startswith("linux"),
+        # Optional residential proxy (user:pass@host:port), set as a Railway variable. Off when empty.
+        proxy=os.getenv("PROXY_URL") or None,
     )
 
     # Enter context to get actual SB instance
