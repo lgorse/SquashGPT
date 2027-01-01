@@ -2,6 +2,10 @@
 import fix_tkinter
 
 import argparse
+import atexit
+import socket
+import subprocess
+from urllib.parse import urlparse, unquote
 import getpass
 import json
 import os
@@ -41,6 +45,34 @@ def cleanup_session(exception=None):
     # Session manager has its own atexit cleanup, but we can also clean up here
     # if we want to be more explicit about Flask lifecycle
 
+
+
+_proxy_relay = None
+
+
+def start_proxy_relay():
+    """Return a local 'host:port' for Chrome to use, or None when PROXY_URL is unset.
+
+    Recent Chrome ignores the extension SeleniumBase uses for proxy logins and shows a login
+    prompt instead. So Chrome talks to this local relay with no login, and the relay (pproxy)
+    forwards to the real proxy with the credentials. PROXY_URL is user:pass@host:port.
+    """
+    global _proxy_relay
+    raw = os.getenv("PROXY_URL")
+    if not raw:
+        return None
+    if _proxy_relay is None or _proxy_relay[0].poll() is not None:
+        u = urlparse(raw if "//" in raw else "//" + raw)
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        remote = f"http://{u.hostname}:{u.port}#{unquote(u.username or '')}:{unquote(u.password or '')}"
+        proc = subprocess.Popen([sys.executable, "-m", "pproxy", "-l", f"http://127.0.0.1:{port}", "-r", remote],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        atexit.register(proc.terminate)
+        time.sleep(1.5)  # let it start listening
+        _proxy_relay = (proc, port)
+    return f"127.0.0.1:{_proxy_relay[1]}"
 
 
 def setup_driver(mode=None):
@@ -84,8 +116,8 @@ def setup_driver(mode=None):
         # The Linux container has no GPU, so Chrome exposes no WebGL at all, which Cloudflare
         # Turnstile treats as a bot signal. Use Chrome's software renderer there (Mac keeps its GPU).
         swiftshader=sys.platform.startswith("linux"),
-        # Optional residential proxy (user:pass@host:port), set as a Railway variable. Off when empty.
-        proxy=os.getenv("PROXY_URL") or None,
+        # Optional proxy via a local relay (see start_proxy_relay). Off when PROXY_URL is empty.
+        proxy=start_proxy_relay(),
     )
 
     # Enter context to get actual SB instance

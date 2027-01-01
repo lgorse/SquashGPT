@@ -117,7 +117,7 @@ def find_slots(booking, driver):
 
     print(f'Booking time: {booking_time.strftime("%-I:%M %p")} on {booking.date}')
     try:
-        columns = WebDriverWait(driver, 10).until(
+        columns = WebDriverWait(driver, 20).until(
             EC.presence_of_all_elements_located((By.CSS_SELECTOR, ".column.slots"))
         )
         print(f"column length: {len(columns)}")
@@ -319,7 +319,7 @@ def my_reservations():
 def day_reservation(date, name, driver):
     start_time = perf_logger.log_perf_start(f"day_reservation:{date}")
     try:
-        columns = WebDriverWait(driver, 5).until(
+        columns = WebDriverWait(driver, 20).until(
             EC.presence_of_all_elements_located((By.CSS_SELECTOR, ".column.slots"))
         )
         columns.pop()
