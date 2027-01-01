@@ -263,8 +263,8 @@ def main():
             data = {"bookings":
                     [
                         {
-                            "date": "2026-06-20",
-                            "time": "2:15 pm"
+                            "date": "2027-01-01",
+                            "time": "9:45 am"
                             }
                     ]
                 }

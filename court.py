@@ -16,7 +16,7 @@ from session_manager import SessionManager
 
 from flask import Flask, jsonify, request
 from selenium import webdriver
-from selenium.common.exceptions import NoSuchElementException, TimeoutException
+from selenium.common.exceptions import NoSuchElementException, StaleElementReferenceException, TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.desired_capabilities import DesiredCapabilities
@@ -60,6 +60,10 @@ class ToastError(Exception):
         self.toast_text = toast_text
 
 
+TOAST_SELECTOR = ".mat-mdc-snack-bar-label"
+UNCONFIRMED = "Booking unconfirmed: check your reservations before retrying."
+
+
 class BookingListener:
     def __init__(self, driver):
         self.driver = driver
@@ -67,7 +71,7 @@ class BookingListener:
 
     def confirm(self, timeout=2):
         """Wait for toast containing specific text"""
-        selector = ".mat-mdc-snack-bar-label"
+        selector = TOAST_SELECTOR
         expected_options = [
             "There are empty spots",
             "maximum",
@@ -94,6 +98,58 @@ class BookingListener:
         except TimeoutException:
             # No toast found within timeout - this is good (no error)
             return None
+
+
+    def wait_for_outcome(self, modal, timeout=15):
+        """Watch what the site does after the booking button is clicked.
+
+        Observed behaviour: on success the request returns 200, the dialog closes and NO toast is
+        shown. On a rejected booking the request returns an error, the dialog STAYS open and an
+        error toast appears shortly after the response. So: any toast means failure (raises
+        ToastError); a closed dialog means the request was accepted (returns True); nothing either
+        way within `timeout` returns False (unknown outcome).
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            text = self.driver.execute_script(
+                "return Array.from(document.querySelectorAll(arguments[0])).map(e => e.innerText).join(' ')",
+                TOAST_SELECTOR,
+            ).replace("Dismiss", "").strip()
+            if text:
+                raise ToastError(f"Booking failed: {text}", toast_text=text)
+            try:
+                if not modal.is_displayed():
+                    return True
+            except Exception:  # element detached from the page: the dialog is gone
+                return True
+            time.sleep(0.1)
+        return False
+
+
+def booking_on_grid(driver, start_text, timeout=10):
+    """True if the day's grid shows a slot starting at `start_text` that carries our name.
+
+    The grid updates by itself about a second after a successful booking; if it has not, reload once
+    so the answer comes from the site's own state rather than from a stale page.
+    """
+    load_dotenv()
+    name = os.getenv("full_name")
+
+    def found(d):
+        for slot in d.find_elements(By.CSS_SELECTOR, ".slot.match"):
+            title = slot.get_attribute("title") or ""
+            if name in title and title.lstrip().startswith(start_text):
+                return True
+        return False
+
+    for attempt in range(2):
+        try:
+            WebDriverWait(driver, timeout, ignored_exceptions=(StaleElementReferenceException,)).until(found)
+            return True
+        except TimeoutException:
+            if attempt == 0:
+                driver.get(driver.current_url)
+    return False
 
 
 def parse_time(text):
@@ -147,8 +203,10 @@ def find_slots(booking, driver):
 def reserve_slot(driver, element):
     start_time = perf_logger.log_perf_start("reserve_slot")
     wait = WebDriverWait(driver, 10)
-    driver.execute_script("arguments[0].click();", element)
+    slot_start = (element.get_attribute("title") or "").split(" - ")[0].strip()
+    clicked = False  # once the booking button is clicked, the outcome is "unknown", not "failed", on any error
     try:
+        driver.execute_script("arguments[0].click();", element)
         modal = WebDriverWait(driver, 10).until(
             EC.visibility_of_element_located(
                 (By.CSS_SELECTOR, "[role='dialog'], .mat-dialog-container")
@@ -163,23 +221,24 @@ def reserve_slot(driver, element):
             )
         )
         driver.execute_script("arguments[0].click();", button)
+        clicked = True
+
+        # 1. An error toast means the booking failed.
         try:
-            status = booking_listener.confirm()
-            perf_logger.log_perf_end("reserve_slot", start_time)
-            return True, "Booking Confirmed"
+            dialog_closed = booking_listener.wait_for_outcome(modal)
         except ToastError as e:
-            perf_logger.log_perf_end("reserve_slot", start_time)
             return False, e.toast_text
-        except Exception as e:
-            perf_logger.log_perf_end("reserve_slot", start_time)
-            if e.__class__.__name__ == "TimeoutException":
-                return True, "Booking successful"
-            else:
-                print(f"Rats! Unexpected error: {e}")
-                return False, str(e)
+        if not dialog_closed:
+            return False, UNCONFIRMED + " The booking dialog stayed open with no error shown."
+        # 2. No toast and the dialog closed: confirm in the UI that the slot is now ours.
+        if booking_on_grid(driver, slot_start):
+            return True, "Booking Confirmed"
+        return False, UNCONFIRMED + " The slot does not show as yours on the calendar."
     except Exception as e:
+        print(f"Rats! Unexpected error: {e}")
+        return False, (UNCONFIRMED + f" {e}") if clicked else str(e)
+    finally:
         perf_logger.log_perf_end("reserve_slot", start_time)
-        return False, str(e)
 
 
 def check_prime_time(surface, driver):
